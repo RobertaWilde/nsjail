@@ -49,6 +49,7 @@
 #include "macros.h"
 #include "mnt_legacy.h"
 #include "mnt_newapi.h"
+#include "path_policy.h"
 #include "subproc.h"
 #include "util.h"
 
@@ -223,21 +224,59 @@ static bool isSymlinkAt(int dir_fd, const char* name) {
 }
 
 bool openParentAtNoFollow(int root_fd, const std::string& dst, bool allow_trailing_slash,
-    int* parent_fd_out, std::string* basename_out) {
+    int* parent_fd_out, std::string* basename_out, const util::PathPolicy* path_policy,
+    std::string* canonical_dst_out) {
+	if (canonical_dst_out) {
+		canonical_dst_out->clear();
+	}
 	if (!util::isSafeContainmentPath(dst)) {
 		LOG_E("Mount destination escapes containment via '.'/'..'/NUL: %s", QC(dst));
 		return false;
 	}
 
+	auto finish = [&](int parent_fd, const std::string& basename) -> bool {
+		*parent_fd_out = parent_fd;
+		*basename_out = basename;
+		if (!path_policy) {
+			return true;
+		}
+
+		std::string canonical_parent;
+		if (!util::canonicalizeFdPath(parent_fd, &canonical_parent)) {
+			LOG_E("Failed to resolve mount destination parent for %s", QC(dst));
+			close(parent_fd);
+			return false;
+		}
+
+		std::string canonical_dst = canonical_parent;
+		if (basename != ".") {
+			if (canonical_dst == "/") {
+				canonical_dst.append(basename);
+			} else {
+				canonical_dst.append("/").append(basename);
+			}
+		}
+
+		if (!path_policy->validateCanonical(canonical_dst)) {
+			LOG_E("Refusing mount destination outside resolved containment: %s -> %s",
+			    QC(dst), QC(canonical_dst));
+			close(parent_fd);
+			return false;
+		}
+		if (canonical_dst_out) {
+			*canonical_dst_out = canonical_dst;
+		}
+		return true;
+	};
+
 	const char* rel = util::stripLeadingSlashes(dst.c_str());
 	if (!rel[0]) {
-		*parent_fd_out = TEMP_FAILURE_RETRY(fcntl(root_fd, F_DUPFD_CLOEXEC, 0));
-		if (*parent_fd_out < 0) {
+		const int parent_fd = TEMP_FAILURE_RETRY(fcntl(root_fd, F_DUPFD_CLOEXEC, 0));
+		if (parent_fd < 0) {
 			PLOG_W("fcntl(root_fd, F_DUPFD_CLOEXEC)");
 			return false;
 		}
-		*basename_out = ".";
-		return true;
+		return finish(parent_fd, ".");
 	}
 
 	std::string clean_rel(rel);
@@ -253,13 +292,12 @@ bool openParentAtNoFollow(int root_fd, const std::string& dst, bool allow_traili
 
 	const size_t last_slash = clean_rel.find_last_of('/');
 	if (last_slash == std::string::npos) {
-		*parent_fd_out = TEMP_FAILURE_RETRY(fcntl(root_fd, F_DUPFD_CLOEXEC, 0));
-		if (*parent_fd_out < 0) {
+		const int parent_fd = TEMP_FAILURE_RETRY(fcntl(root_fd, F_DUPFD_CLOEXEC, 0));
+		if (parent_fd < 0) {
 			PLOG_W("fcntl(root_fd, F_DUPFD_CLOEXEC)");
 			return false;
 		}
-		*basename_out = clean_rel;
-		return true;
+		return finish(parent_fd, clean_rel);
 	}
 
 	const std::string parent = clean_rel.substr(0, last_slash);
@@ -339,9 +377,7 @@ bool openParentAtNoFollow(int root_fd, const std::string& dst, bool allow_traili
 			return false;
 		}
 	}
-	*parent_fd_out = prev_fd;
-	*basename_out = basename;
-	return true;
+	return finish(prev_fd, basename);
 }
 
 bool createMountTargetAt(int parent_fd, const char* basename, bool is_dir, const std::string& dst,

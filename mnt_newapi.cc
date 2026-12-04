@@ -30,6 +30,7 @@
 #include <sys/syscall.h>
 
 #include "logs.h"
+#include "path_policy.h"
 #include "util.h"
 
 /*
@@ -414,7 +415,8 @@ static bool doBindMountAt(mount_t* mpt, int parent_fd, const char* basename) {
 	return true;
 }
 
-static bool mountSinglePointAt(mount_t* mpt, int root_fd, int staging_fd) {
+static bool mountSinglePointAt(
+    mount_t* mpt, int root_fd, int staging_fd, const util::PathPolicy* path_policy) {
 	LOG_D("Mounting (new API): %s", mnt::describeMountPt(*mpt->mpt).c_str());
 
 	/* The bind source handle is only needed while the mount is being set up. */
@@ -428,7 +430,8 @@ static bool mountSinglePointAt(mount_t* mpt, int root_fd, int staging_fd) {
 	int parent_fd = -1;
 	std::string basename;
 	if (!mnt::openParentAtNoFollow(
-		root_fd, mpt->dst, mpt->is_dir && !mpt->mpt->is_symlink(), &parent_fd, &basename)) {
+		root_fd, mpt->dst, mpt->is_dir && !mpt->mpt->is_symlink(), &parent_fd, &basename,
+		path_policy, &mpt->canonical_dst)) {
 		LOG_W("Failed to resolve mount destination parents for %s", QC(mpt->dst));
 		return false;
 	}
@@ -492,6 +495,7 @@ static mount_t prepareMountPoint(const nsjail::MountPt& proto) {
 	    .mpt = &proto,
 	    .src = "",
 	    .dst = "",
+	    .canonical_dst = "",
 	    .fs_options = "",
 	    .flags = 0,
 	    .is_dir = true,
@@ -686,12 +690,18 @@ std::unique_ptr<std::string> buildMountTree(nsj_t* nsj, std::vector<mnt::mount_t
 		close(staging_fd);
 	};
 
+	util::PathPolicy path_policy({*destdir});
+	if (!path_policy.valid()) {
+		LOG_E("Failed to build the mount destination path policy");
+		return nullptr;
+	}
+
 	/* Build entire mount tree using fd-relative operations */
 	bool root_overmounted = false;
 	for (const auto& proto : nsj->njc.mount()) {
 		mount_t mpt = prepareMountPoint(proto);
 
-		if (!mountSinglePointAt(&mpt, root_fd, staging_fd)) {
+		if (!mountSinglePointAt(&mpt, root_fd, staging_fd, &path_policy)) {
 			if (mpt.mpt->mandatory()) {
 				LOG_E("Failed to mount mandatory point: %s", QC(mpt.dst));
 				return nullptr;

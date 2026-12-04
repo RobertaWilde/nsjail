@@ -31,6 +31,10 @@
 
 #include "nsjail.h"
 
+namespace util {
+class PathPolicy;
+}
+
 #if !defined(MS_NOSYMFOLLOW)
 #define MS_NOSYMFOLLOW 256
 #endif /* if !defined(MS_NOSYMFOLLOW) */
@@ -64,6 +68,7 @@ struct mount_t {
 	const nsjail::MountPt* mpt;
 	std::string src;
 	std::string dst;
+	std::string canonical_dst;
 	std::string fs_options;
 	uintptr_t flags;
 	bool is_dir;
@@ -78,7 +83,8 @@ std::unique_ptr<std::string> findWorkDir(nsj_t* nsj, const char* purpose);
 const std::string describeMountPt(const nsjail::MountPt& mpt);
 const std::string flagsToStr(unsigned long flags);
 bool openParentAtNoFollow(int root_fd, const std::string& dst, bool allow_trailing_slash,
-    int* parent_fd_out, std::string* basename_out);
+    int* parent_fd_out, std::string* basename_out,
+    const util::PathPolicy* path_policy = nullptr, std::string* canonical_dst_out = nullptr);
 bool createMountTargetAt(int parent_fd, const char* basename, bool is_dir, const std::string& dst,
     bool allow_file_over_symlink);
 

@@ -113,6 +113,10 @@ docker run --privileged --rm -it nsjail nsjail --user 99999 --group 99999 --chro
 
 NsJail uses [Protocol Buffers](https://developers.google.com/protocol-buffers) for configuration. Schema: [config.proto](https://github.com/google/nsjail/blob/master/config.proto)
 
+Path containment checks canonicalise every allowed root and resolve targets to
+canonical absolute paths before comparison. Traversal and symlink escapes are
+rejected and logged. Existing `mount`/bind configuration syntax is unchanged.
+
 ### Example configuration
 
 ```protobuf

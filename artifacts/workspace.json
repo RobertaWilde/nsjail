@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid68122",
+  "B": "/home/dev/feedback/uid68122",
+  "sha": "cbe6a9a918cc37e6ef5ecbb7f12ed19343e0932d",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "google",
+    "repo": "nsjail",
+    "sha": "cbe6a9a918cc37e6ef5ecbb7f12ed19343e0932d"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "nsjail",
+    "cloneUrl": "https://github.com/RobertaWilde/nsjail.git"
+  },
+  "at": "2026-12-04T21:38:07.097Z"
+}

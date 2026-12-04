@@ -46,6 +46,7 @@
 #include "macros.h"
 #include "mnt.h"
 #include "mnt_options.h"
+#include "path_policy.h"
 #include "util.h"
 
 namespace mnt {
@@ -64,6 +65,7 @@ static mount_t prepareMountPoint(const nsjail::MountPt& proto) {
 	    .mpt = &proto,
 	    .src = "",
 	    .dst = "",
+	    .canonical_dst = "",
 	    .fs_options = "",
 	    .flags = 0,
 	    .is_dir = true,
@@ -307,7 +309,8 @@ static bool restrictSubtreeWithSetattr(const std::string&, uintptr_t) {
 }
 #endif
 
-static bool mountSinglePoint(mount_t* mpt, const char* newroot, const char* tmpdir) {
+static bool mountSinglePoint(mount_t* mpt, const char* newroot, const char* tmpdir,
+    const util::PathPolicy* path_policy) {
 	LOG_D("Mounting (legacy): %s", mnt::describeMountPt(*mpt->mpt).c_str());
 
 	/* The anchored source handle is only needed while this mount is set up. */
@@ -366,7 +369,8 @@ static bool mountSinglePoint(mount_t* mpt, const char* newroot, const char* tmpd
 	int parent_fd = -1;
 	std::string basename;
 	if (!mnt::openParentAtNoFollow(
-		root_fd, mpt->dst, mpt->is_dir && !mpt->mpt->is_symlink(), &parent_fd, &basename)) {
+		root_fd, mpt->dst, mpt->is_dir && !mpt->mpt->is_symlink(), &parent_fd, &basename,
+		path_policy, &mpt->canonical_dst)) {
 		LOG_W("Failed to resolve mount destination parents for %s", QC(mpt->dst));
 		return false;
 	}
@@ -589,7 +593,6 @@ bool remountPt(mnt::mount_t& mpt, const std::string& root_dir) {
 
 		char* line = nullptr;
 		size_t len = 0;
-		const std::string prefix = dst_path + "/";
 		while (getline(&line, &len, f) != -1) {
 			/* mountinfo field 5 (0-indexed 4) is the mount point */
 			char* p = line;
@@ -611,7 +614,7 @@ bool remountPt(mnt::mount_t& mpt, const std::string& root_dir) {
 				LOG_W("Malformed mount point in /proc/self/mountinfo");
 				continue;
 			}
-			if (mp != dst_path && mp.compare(0, prefix.size(), prefix) == 0 &&
+			if (mp != dst_path && util::isPathWithin(dst_path, mp) &&
 			    !remountOne(mp, mpt)) {
 				/* Best-effort; remountOne logs any submount it cannot re-flag */
 			}
@@ -660,10 +663,17 @@ std::unique_ptr<std::string> buildMountTree(nsj_t* nsj, std::vector<mnt::mount_t
 		return nullptr;
 	}
 
+	util::PathPolicy path_policy({*destdir});
+	if (!path_policy.valid()) {
+		LOG_E("Failed to build the mount destination path policy");
+		return nullptr;
+	}
+
 	for (const auto& proto : nsj->njc.mount()) {
 		mount_t mpt = prepareMountPoint(proto);
 
-		if (!mountSinglePoint(&mpt, destdir->c_str(), tmpdir->c_str())) {
+		if (!mountSinglePoint(
+			&mpt, destdir->c_str(), tmpdir->c_str(), &path_policy)) {
 			if (mpt.mpt->mandatory()) {
 				LOG_E("Failed to mount mandatory point: %s", QC(mpt.dst));
 				return nullptr;
