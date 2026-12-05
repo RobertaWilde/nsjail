@@ -46,31 +46,46 @@
 #include "macros.h"
 #include "net.h"
 #include "sandbox.h"
+#include "signal_state.h"
 #include "subproc.h"
 #include "unotify/unotify.h"
 #include "util.h"
 
 namespace nsjail {
 
-static __thread std::atomic<int> sigFatal(0);
-static __thread std::atomic<bool> showProc(false);
+/*
+ * Process signal state is held in the versioned SignalState triad
+ * (state + version + updating flag, see signal_state.h). The sigaction
+ * handler is async-signal-safe and only feeds the lock-free inbox; the main
+ * loops fold it into the versioned state via drainSignalState() inside a
+ * masking window and consume version-validated snapshots.
+ */
+static SignalStateData drainSignalState() {
+	return SignalState::Instance().drain(nssigs, ARR_SZ(nssigs));
+}
 
 static void sigHandler(int sig) {
-	if (sig == SIGALRM || sig == SIGCHLD || sig == SIGPIPE) {
-		return;
-	}
-	if (sig == SIGUSR1 || sig == SIGQUIT) {
-		showProc = true;
-		return;
-	}
-	sigFatal = sig;
+	SignalState::Instance().onSignal(sig);
+}
+
+int getSigFatal() {
+	return drainSignalState().fatal_signal;
+}
+
+bool shouldShowProc() {
+	return SignalState::Instance().snapshot().show_proc;
+}
+
+void clearShowProc() {
+	SignalState::Instance().clearShowProc();
 }
 
 static bool setSigHandler(int sig) {
 	LOG_D("Setting sighandler for signal %s (%d)", util::sigName(sig).c_str(), sig);
 
-	sigset_t smask;
-	sigemptyset(&smask);
+	/* Block every managed signal while a handler runs so consecutive managed
+	 * signals are serialized instead of nesting on the signal state. */
+	sigset_t smask = makeSignalMask(nssigs, ARR_SZ(nssigs));
 
 	struct sigaction sa;
 	sa.sa_handler = sigHandler;
@@ -89,6 +104,9 @@ static bool setSigHandler(int sig) {
 }
 
 static bool setSigHandlers(void) {
+	/* Construct the versioned signal state before any handler can fire so the
+	 * signal trampoline never performs lazy static initialization. */
+	SignalState::Instance();
 	for (const auto& i : nssigs) {
 		if (!setSigHandler(i)) {
 			return false;
@@ -171,7 +189,7 @@ static bool pipeTraffic(nsj_t* nsj, int listenfd) {
 	});
 	LOG_D("Waiting for fd activity");
 	while (poll(fds.data(), fds.size(), -1) > 0) {
-		if (sigFatal > 0 || showProc) {
+		if (SignalState::Instance().hasPendingSignal()) {
 			return false;
 		}
 		if (fds.back().revents != 0) {
@@ -248,15 +266,16 @@ static int listenMode(nsj_t* nsj) {
 		return EXIT_FAILURE;
 	}
 	for (;;) {
-		if (sigFatal > 0) {
+		const SignalStateData sigState = drainSignalState();
+		if (sigState.fatal_signal != 0) {
 			subproc::killAndReapAll(
-			    nsj, nsj->njc.forward_signals() ? sigFatal.load() : SIGKILL);
-			logs::logStop(sigFatal);
+			    nsj, nsj->njc.forward_signals() ? sigState.fatal_signal : SIGKILL);
+			logs::logStop(sigState.fatal_signal);
 			close(listenfd);
 			return EXIT_SUCCESS;
 		}
-		if (showProc) {
-			showProc = false;
+		if (sigState.show_proc) {
+			SignalState::Instance().clearShowProc();
 			subproc::displayProc(nsj);
 		}
 		if (pipeTraffic(nsj, listenfd)) {
@@ -315,15 +334,16 @@ static int standaloneMode(nsj_t* nsj) {
 				}
 				break;
 			}
-			if (showProc) {
-				showProc = false;
+			const SignalStateData sigState = drainSignalState();
+			if (sigState.show_proc) {
+				SignalState::Instance().clearShowProc();
 				subproc::displayProc(nsj);
 			}
-			if (sigFatal > 0) {
+			if (sigState.fatal_signal != 0) {
 				subproc::killAndReapAll(
-				    nsj, nsj->njc.forward_signals() ? sigFatal.load() : SIGKILL);
-				logs::logStop(sigFatal);
-				return (128 + sigFatal);
+				    nsj, nsj->njc.forward_signals() ? sigState.fatal_signal : SIGKILL);
+				logs::logStop(sigState.fatal_signal);
+				return (128 + sigState.fatal_signal);
 			}
 			pause();
 		}
