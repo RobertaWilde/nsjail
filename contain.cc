@@ -52,11 +52,23 @@
 #include "mnt.h"
 #include "net.h"
 #include "pid.h"
+#include "privseq.h"
 #include "user.h"
 #include "util.h"
 #include "uts.h"
 
 namespace contain {
+
+/* Refuse to run a containment step whose ordering/dependency/irreversibility check failed. */
+static bool guardAdvance(PrivStep step) {
+	PrivReject reason = PrivReject::NONE;
+	if (activeGuard()->advance(step, &reason)) {
+		return true;
+	}
+	LOG_E("Refusing privilege step '%s': %s", PrivSeq::stepName(step),
+	    PrivSeq::rejectStr(reason));
+	return false;
+}
 
 static bool containUserNs(nsj_t* nsj) {
 	return user::initNs(nsj);
@@ -82,6 +94,20 @@ static bool containDropPrivs(nsj_t* nsj) {
 #ifndef PR_SET_NO_NEW_PRIVS
 #define PR_SET_NO_NEW_PRIVS 38
 #endif
+	/*
+	 * Startup self-check: validate the static "sequence - dependencies - reversibility" table
+	 * once and arm the per-process tracker before any transition runs.
+	 */
+	PrivReject seq_reason = PrivReject::NONE;
+	if (!activeGuard()->begin(&seq_reason)) {
+		LOG_E("Privilege sequence failed startup validation: %s",
+		    PrivSeq::rejectStr(seq_reason));
+		return false;
+	}
+	/* The drop is the irreversibility boundary; reaching it means escalation is over. */
+	if (!guardAdvance(PRIV_STEP_DROP_PRIVS)) {
+		return false;
+	}
 	if (!nsj->njc.disable_no_new_privs()) {
 		if (prctl(PR_SET_NO_NEW_PRIVS, 1UL, 0UL, 0UL, 0UL) == -1) {
 			PLOG_E("prctl(PR_SET_NO_NEW_PRIVS, 1)");
@@ -453,21 +479,33 @@ bool setupFD(nsj_t* nsj, int fd_in, int fd_out, int fd_err) {
 }
 
 bool containProc(nsj_t* nsj, int parent_fd, pid_t expected_parent) {
+	RETURN_ON_FAILURE(guardAdvance(PRIV_STEP_USER_NS));
 	RETURN_ON_FAILURE(containUserNs(nsj));
+	RETURN_ON_FAILURE(guardAdvance(PRIV_STEP_PID_NS));
 	RETURN_ON_FAILURE(containInitPidNs(nsj));
+	RETURN_ON_FAILURE(guardAdvance(PRIV_STEP_MOUNT_NS));
 	RETURN_ON_FAILURE(containInitMountNs(nsj));
+	RETURN_ON_FAILURE(guardAdvance(PRIV_STEP_NET_NS));
 	RETURN_ON_FAILURE(containInitNetNs(nsj));
+	RETURN_ON_FAILURE(guardAdvance(PRIV_STEP_UTS_NS));
 	RETURN_ON_FAILURE(containInitUtsNs(nsj));
+	RETURN_ON_FAILURE(guardAdvance(PRIV_STEP_CGROUP_NS));
 	RETURN_ON_FAILURE(containInitCgroupNs());
 	RETURN_ON_FAILURE(containDropPrivs(nsj));
 	;
 	/* */
 	/* As non-root */
+	RETURN_ON_FAILURE(guardAdvance(PRIV_STEP_CPU));
 	RETURN_ON_FAILURE(containCPU(nsj));
+	RETURN_ON_FAILURE(guardAdvance(PRIV_STEP_CORE_SCHED));
 	RETURN_ON_FAILURE(containCoreSched(nsj));
+	RETURN_ON_FAILURE(guardAdvance(PRIV_STEP_TSC));
 	RETURN_ON_FAILURE(containTSC(nsj));
+	RETURN_ON_FAILURE(guardAdvance(PRIV_STEP_RLIMITS));
 	RETURN_ON_FAILURE(containSetLimits(nsj));
+	RETURN_ON_FAILURE(guardAdvance(PRIV_STEP_PREPARE_ENV));
 	RETURN_ON_FAILURE(containPrepareEnv(nsj, parent_fd, expected_parent));
+	RETURN_ON_FAILURE(guardAdvance(PRIV_STEP_FDS));
 	RETURN_ON_FAILURE(containMakeFdsCOE(nsj));
 
 	return true;

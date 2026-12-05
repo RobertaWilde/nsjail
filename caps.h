@@ -31,6 +31,12 @@ namespace caps {
 
 int nameToVal(const char* name);
 bool initNs(nsj_t* nsj);
+/*
+ * Gate for any operation that (re)acquires credentials outside the normal DROP_PRIVS step.
+ * Returns false (refused) once the privilege-drop boundary has been crossed. The DROP_PRIVS step
+ * itself must not call this, as it is the operation that closes the gate.
+ */
+bool guardEscalation(void);
 
 }  // namespace caps
 

@@ -34,6 +34,7 @@
 
 #include "logs.h"
 #include "macros.h"
+#include "privseq.h"
 #include "util.h"
 
 #if !defined(CAP_AUDIT_READ)
@@ -50,6 +51,19 @@
 #endif /* !defined(CAP_CHECKPOINT_RESTORE) */
 
 namespace caps {
+
+bool guardEscalation(void) {
+	PrivSeq* guard = activeGuard();
+	if (guard == nullptr) {
+		return true;
+	}
+	PrivReject reason = PrivReject::NONE;
+	if (guard->requestEscalation(&reason)) {
+		return true;
+	}
+	LOG_E("Privilege escalation denied: %s", PrivSeq::rejectStr(reason));
+	return false;
+}
 
 struct {
 	const int val;

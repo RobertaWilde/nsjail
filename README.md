@@ -297,6 +297,26 @@ USE example DEFAULT KILL
   -- /bin/cpu_intensive_program
 ```
 
+### Privilege-Drop Sequence Guard
+
+Each contained process runs a fixed, self-validating privilege-transition sequence
+(`privseq.h`). Every step carries three static properties: its position in the **sequence**,
+its **dependencies** (steps that must complete first), and whether it is **reversible**.
+
+- The table is validated once at startup: order must be a strict permutation, dependencies must
+  reference only earlier steps, and nothing behind the privilege drop may be reversible or
+  escalate.
+- `PRIV_STEP_DROP_PRIVS` (`prctl(PR_SET_NO_NEW_PRIVS)` plus the capability drop) is the
+  irreversible boundary. Any out-of-order step, missing dependency, or privilege-escalation
+  request after the drop is rejected and aborts containment instead of silently re-acquiring
+  credentials.
+- Because resources that need elevated write access (for example the daemon log file) must be
+  opened before this boundary, the parent opens the log while still privileged and passes a
+  duplicated fd into the child, avoiding the "drop first, then fail to open the log" failure.
+- The runtime guard is mutex-protected, so concurrent attempts to re-arm or tamper with a running
+  sequence are rejected. `tests/privseq_test.cc` covers reversed order, missing steps,
+  post-drop escalation, concurrent modification, and a 10k-iteration validation budget of 200 ms.
+
 ## Troubleshooting
 
 ### Permission Denied Errors
